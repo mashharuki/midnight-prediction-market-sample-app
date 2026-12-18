@@ -61,17 +61,15 @@ const participantReward = (
   rewards: Iterable<readonly [Uint8Array, bigint]>,
   participantKeyHex: string,
 ) =>
-  Array.from(rewards).find(
-    ([key]) => toHex(key) === participantKeyHex,
-  )?.[1] ?? null;
+  Array.from(rewards).find(([key]) => toHex(key) === participantKeyHex)?.[1] ??
+  null;
 
 export const participantStake = (
   stakes: Iterable<readonly [Uint8Array, bigint]>,
   participantKeyHex: string,
 ) =>
-  Array.from(stakes).find(
-    ([key]) => toHex(key) === participantKeyHex,
-  )?.[1] ?? null;
+  Array.from(stakes).find(([key]) => toHex(key) === participantKeyHex)?.[1] ??
+  null;
 
 export function usePredictionMarket() {
   const { t } = useTranslation();
@@ -169,7 +167,7 @@ export function usePredictionMarket() {
       if (!providers) return;
       setContract(deployed);
       persistAddress(value);
-      const identity = await getPredictionIdentity(providers);
+      const identity = await getPredictionIdentity(providers, value);
       setParticipantKeyHex(identity.publicKeyHex);
       setPrivateState(identity.privateState);
       subscription.current?.unsubscribe();
@@ -226,9 +224,10 @@ export function usePredictionMarket() {
   const commit = (team: Team, stake: bigint) =>
     run("committing", async () => {
       if (!providers || !contract) return;
-      await savePrediction(providers, team, stake);
+      const contractAddress = contract.deployTxData.public.contractAddress;
+      await savePrediction(providers, contractAddress, team, stake);
       await commitPrediction(contract, stake);
-      const identity = await getPredictionIdentity(providers);
+      const identity = await getPredictionIdentity(providers, contractAddress);
       setParticipantKeyHex(identity.publicKeyHex);
       setPrivateState(identity.privateState);
     });
@@ -250,7 +249,10 @@ export function usePredictionMarket() {
   const claim = () =>
     run("claiming", async () => {
       if (!providers || !contract || !ledger) return;
-      const { privateState } = await getPredictionIdentity(providers);
+      const { privateState } = await getPredictionIdentity(
+        providers,
+        contract.deployTxData.public.contractAddress,
+      );
       if (privateState.stake === null) {
         throw new Error(t("market.errors.privateMissing"));
       }

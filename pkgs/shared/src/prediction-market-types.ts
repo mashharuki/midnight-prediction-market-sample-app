@@ -1,12 +1,12 @@
-import type { CompiledContract } from "@midnight-ntwrk/compact-js";
+import type { CompiledContract } from "@midnightntwrk/compact-js";
 import type {
   DeployedContract,
   FoundContract,
-} from "@midnight-ntwrk/midnight-js-contracts";
+} from "@midnightntwrk/midnight-js-contracts";
 import type {
   AnyProvableCircuitId,
   MidnightProviders,
-} from "@midnight-ntwrk/midnight-js-types";
+} from "@midnightntwrk/midnight-js-types";
 import {
   type PredictionMarketPrivateState,
   PredictionMarketPrivateStateId,

@@ -1,8 +1,15 @@
-import type { ServiceUriConfig } from "@midnight-ntwrk/dapp-connector-api";
-import {
-  MIDNIGHT_NETWORK_ENDPOINTS,
-  type MidnightNetworkId,
-} from "shared";
+import { MIDNIGHT_NETWORK_ENDPOINTS, type MidnightNetworkId } from "shared";
+
+/**
+ * dApp が使うサービス URI。dapp-connector-api 4.x の `Configuration` から
+ * networkId を除き、proverServerUri（4.x では省略可・非推奨）を必須にしたもの。
+ */
+export type ServiceUriConfig = {
+  indexerUri: string;
+  indexerWsUri: string;
+  proverServerUri: string;
+  substrateNodeUri: string;
+};
 
 /** フロントエンドが対応するネットワーク */
 export type NetworkId = MidnightNetworkId;

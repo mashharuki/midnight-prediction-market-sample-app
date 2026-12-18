@@ -1,7 +1,10 @@
+# Local "undeployed" network for Midnight.js 6 / ledger 9.
+# Image versions follow the official midnight-js v6.0.0 testkit
+# (proof-server 9.0.2, indexer-standalone 4.4.101, midnight-node 2.1.101).
 services:
   proof-server:
-    image: 'midnightntwrk/proof-server:8.0.3'
-    command: ['midnight-proof-server -v']
+    image: 'midnightntwrk/proof-server:9.0.2'
+    command: ['midnight-proof-server']
     ports:
       - '6300'
     environment:
@@ -14,7 +17,7 @@ services:
       start_period: 10s
 
   indexer:
-    image: 'midnightntwrk/indexer-standalone:4.0.0'
+    image: 'midnightntwrk/indexer-standalone:4.4.101'
     env_file: standalone.env.example
     ports:
       - '0:8088'
@@ -31,8 +34,25 @@ services:
       node:
         condition: service_healthy
 
+  # One-shot: writes the dev genesis that the node starts from.
+  chainspec:
+    image: 'midnightntwrk/midnight-node:2.1.101'
+    user: '0:0'
+    entrypoint: ['/bin/bash', '-c']
+    command:
+      - 'test -s /chainspec/chainspec.json || /midnight-node build-spec > /chainspec/chainspec.json'
+    environment:
+      CFG_PRESET: 'dev'
+    volumes:
+      - chainspec:/chainspec
+
   node:
-    image: 'midnightntwrk/midnight-node:0.22.3'
+    image: 'midnightntwrk/midnight-node:2.1.101'
+    depends_on:
+      chainspec:
+        condition: service_completed_successfully
+    volumes:
+      - chainspec:/chainspec:ro
     ports:
       - '9944'
     healthcheck:
@@ -43,4 +63,8 @@ services:
       start_period: 20s
     environment:
       CFG_PRESET: 'dev'
+      CHAIN: '/chainspec/chainspec.json'
       SIDECHAIN_BLOCK_BENEFICIARY: '04bcf7ad3be7a5c790460be82a713af570f22e0f801f6659ab8e84a52be6969e'
+
+volumes:
+  chainspec:

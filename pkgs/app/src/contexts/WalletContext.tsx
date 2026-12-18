@@ -1,4 +1,3 @@
-import { setNetworkId } from "@midnight-ntwrk/midnight-js-network-id";
 import i18next from "i18next";
 import type React from "react";
 import { useCallback, useState } from "react";
@@ -41,8 +40,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const connect = useCallback(async () => {
     setState({ status: "connecting" });
     try {
-      // NetworkContext で選択中のネットワークを SDK に反映してから接続する
-      setNetworkId(networkId);
+      // Midnight.js 6 では networkId をグローバルに設定せず、
+      // providers.config.networkId で渡す（prediction-market-providers.ts）。
       const connection = await connectToWallet(networkId);
       setState({ status: "connected", connection });
     } catch (e: unknown) {

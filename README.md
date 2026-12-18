@@ -140,10 +140,10 @@ flowchart LR
 
 | Area | Technology | Version / role |
 |---|---|---|
-| Smart contract | Midnight Compact + Compact Standard Library | Contract source targets Compact language `>= 0.16 && <= 0.22`; generated artifacts are committed for repeatable browser proving. |
-| Contract runtime | `@midnight-ntwrk/compact-js`, `compact-runtime` | `2.5.0` / `0.15.0`; creates the compiled contract instance and runs generated witnesses. |
-| Midnight application SDK | Midnight.js contracts, providers, and types | `4.0.4`; deploys/finds contracts, reads public state, supplies proofs, and submits transactions. |
-| Wallet integration | Lace + `@midnight-ntwrk/dapp-connector-api` | Connector API `3.x`; supplies network endpoints, balances unsealed transactions, and submits them from the user's wallet. |
+| Smart contract | Midnight Compact + Compact Standard Library | Contract source targets Compact language `0.29` (toolchain `0.37.0`); generated artifacts are committed for repeatable browser proving. |
+| Contract runtime | `@midnightntwrk/compact-js`, `@midnight-ntwrk/compact-runtime` | `6.1.0` / `0.22.0`; creates the compiled contract instance and runs generated witnesses. |
+| Midnight application SDK | Midnight.js contracts, providers, and types | `6.0.0`; deploys/finds contracts, reads public state, supplies proofs, and submits transactions. |
+| Wallet integration | Lace + `@midnightntwrk/dapp-connector-api` | Connector API `4.1.0`; supplies network endpoints, balances unsealed transactions, and submits them from the user's wallet. |
 | Headless wallet | Midnight Wallet SDK (Facade, HD, Dust, Shielded, Unshielded) | Used by the CLI for non-browser Preview, PreProd, and Standalone operation. |
 | Frontend | React + TypeScript + Vite | React `19.2`, TypeScript `~6.0`, Vite `5.4`; browser interface and build pipeline. |
 | UI and localization | Tailwind CSS, Radix UI, Lucide, i18next | Tailwind `4`, Radix UI `1.4`, Lucide `1.8`, i18next `26`; accessible components and English/Japanese UI text. |
@@ -181,7 +181,7 @@ whereas Preview and PreProd already provide a hosted prover through Lace.
    Wallet with Midnight support.
 2. Clone this repository in VS Code, then run **Dev Containers: Reopen in
    Container** from the Command Palette. Wait for the `postCreateCommand` to
-   finish installing Compact 0.30.0.
+   finish installing Compact 0.37.0.
 3. In Lace, unlock the wallet and select the **Preview** Midnight network.
 4. Open a terminal in the Dev Container and run:
 
@@ -218,7 +218,7 @@ complete.
 
 ## Alternative: run directly on the local machine
 
-If Dev Container is unavailable, install Bun 1.2+, Compact 0.30.0, Docker
+If Dev Container is unavailable, install Bun 1.2+, Compact 0.37.0, Docker
 Desktop, and Lace Wallet on the host first. Then use the same recommended Preview
 workflow:
 

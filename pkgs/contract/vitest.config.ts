@@ -55,15 +55,7 @@ export default defineConfig({
     alias: {
       "@midnight-ntwrk/compact-runtime": bunPkg(
         "@midnight-ntwrk/compact-runtime",
-        "0.15.0",
-      ),
-      "@midnight-ntwrk/midnight-js-network-id": bunPkg(
-        "@midnight-ntwrk/midnight-js-network-id",
-        "4.0.4",
-      ),
-      "@midnight-ntwrk/onchain-runtime-v3": bunPkg(
-        "@midnight-ntwrk/onchain-runtime-v3",
-        "3.0.0",
+        "0.22.0",
       ),
     },
   },

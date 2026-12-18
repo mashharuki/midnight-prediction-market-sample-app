@@ -33,26 +33,41 @@ export class PredictionMarketSimulator {
   private sharedState: ChargedState;
   private readonly contractAddress = sampleContractAddress();
 
-  constructor(adminSecret = new Uint8Array(32).fill(1)) {
-    this.contract = new Contract<PredictionMarketPrivateState>(
+  private constructor(
+    contract: Contract<PredictionMarketPrivateState>,
+    sharedState: ChargedState,
+  ) {
+    this.contract = contract;
+    this.sharedState = sharedState;
+  }
+
+  // Compact 0.37 の生成コードは非同期（Promise を返す）なので、初期化も await する
+  static async create(
+    adminSecret = new Uint8Array(32).fill(1),
+  ): Promise<PredictionMarketSimulator> {
+    const contract = new Contract<PredictionMarketPrivateState>(
       predictionMarketWitnesses as unknown as Witnesses<PredictionMarketPrivateState>,
     );
     const admin = createInitialPredictionMarketPrivateState(adminSecret);
-    const initial = this.contract.initialState(
+    const initial = await contract.initialState(
       createConstructorContext(admin, "0".repeat(64)),
     );
-    this.sharedState = initial.currentContractState.data;
-    this.actors.set("admin", {
+    const sim = new PredictionMarketSimulator(
+      contract,
+      initial.currentContractState.data,
+    );
+    sim.actors.set("admin", {
       privateState: initial.currentPrivateState,
       zswapState: initial.currentZswapLocalState,
     });
+    return sim;
   }
 
-  addActor(name: string, secretByte: number): void {
+  async addActor(name: string, secretByte: number): Promise<void> {
     const privateState = createInitialPredictionMarketPrivateState(
       new Uint8Array(32).fill(secretByte),
     );
-    const initial = this.contract.initialState(
+    const initial = await this.contract.initialState(
       createConstructorContext(privateState, "0".repeat(64)),
     );
     this.actors.set(name, {
@@ -71,25 +86,34 @@ export class PredictionMarketSimulator {
     return actor;
   }
 
-  private context(name: string): CircuitContext<PredictionMarketPrivateState> {
+  private context(
+    name: string,
+    circuitId: string,
+  ): CircuitContext<PredictionMarketPrivateState> {
     const actor = this.actor(name);
-    return createCircuitContext(
-      this.contractAddress,
-      actor.zswapState,
-      this.sharedState,
-      actor.privateState,
-    );
+    // runtime 0.22 では引数がオブジェクト形式になった
+    return createCircuitContext({
+      circuitId,
+      contractAddress: this.contractAddress,
+      coinPublicKeyOrZswapState: actor.zswapState,
+      contractState: this.sharedState,
+      privateState: actor.privateState,
+    });
   }
 
-  private apply(
+  private async apply(
     name: string,
-    result: { context: CircuitContext<PredictionMarketPrivateState> },
-  ): Ledger {
+    pending: Promise<{ context: CircuitContext<PredictionMarketPrivateState> }>,
+  ): Promise<Ledger> {
+    const result = await pending;
+    // runtime 0.22 では呼び出し中の状態が callContext の中に入った
+    const call = result.context.callContext;
+    const actor = this.actor(name);
     this.actors.set(name, {
-      privateState: result.context.currentPrivateState,
-      zswapState: result.context.currentZswapLocalState,
+      privateState: call.currentPrivateState ?? actor.privateState,
+      zswapState: call.currentZswapLocalState ?? actor.zswapState,
     });
-    this.sharedState = result.context.currentQueryContext.state;
+    this.sharedState = call.currentQueryContext.state;
     return this.getLedger();
   }
 
@@ -108,45 +132,60 @@ export class PredictionMarketSimulator {
     };
   }
 
-  commit(name: string, stake: bigint): Ledger {
+  commit(name: string, stake: bigint): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.commit_prediction(this.context(name), stake),
+      this.contract.impureCircuits.commit_prediction(
+        this.context(name, "commit_prediction"),
+        stake,
+      ),
     );
   }
 
-  reveal(name: string): Ledger {
+  reveal(name: string): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.reveal_prediction(this.context(name)),
+      this.contract.impureCircuits.reveal_prediction(
+        this.context(name, "reveal_prediction"),
+      ),
     );
   }
 
-  closePredictions(name = "admin"): Ledger {
+  closePredictions(name = "admin"): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.close_predictions(this.context(name)),
+      this.contract.impureCircuits.close_predictions(
+        this.context(name, "close_predictions"),
+      ),
     );
   }
 
-  closeReveal(name = "admin"): Ledger {
+  closeReveal(name = "admin"): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.close_reveal(this.context(name)),
+      this.contract.impureCircuits.close_reveal(
+        this.context(name, "close_reveal"),
+      ),
     );
   }
 
-  resolve(winner: Team, name = "admin"): Ledger {
+  resolve(winner: Team, name = "admin"): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.resolve_market(this.context(name), winner),
+      this.contract.impureCircuits.resolve_market(
+        this.context(name, "resolve_market"),
+        winner,
+      ),
     );
   }
 
-  claim(name: string, reward: bigint): Ledger {
+  claim(name: string, reward: bigint): Promise<Ledger> {
     return this.apply(
       name,
-      this.contract.impureCircuits.claim_reward(this.context(name), reward),
+      this.contract.impureCircuits.claim_reward(
+        this.context(name, "claim_reward"),
+        reward,
+      ),
     );
   }
 }

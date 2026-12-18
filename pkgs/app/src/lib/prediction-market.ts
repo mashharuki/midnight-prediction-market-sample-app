@@ -1,9 +1,10 @@
-import * as CompactJs from "@midnight-ntwrk/compact-js";
+import * as CompactJs from "@midnightntwrk/compact-js";
 import type { ContractAddress } from "@midnight-ntwrk/compact-runtime";
 import {
   deployContract,
   findDeployedContract,
-} from "@midnight-ntwrk/midnight-js-contracts";
+} from "@midnightntwrk/midnight-js-contracts";
+import { deserializeLedger9CompactContractState } from "@midnightntwrk/midnight-js-utils";
 import {
   createInitialPredictionMarketPrivateState,
   PredictionMarket,
@@ -60,15 +61,25 @@ export const joinPredictionMarket = async (
     initialPrivateState,
   }) as unknown as Promise<DeployedPredictionMarketContract>;
 
+// Midnight.js 5 以降、private state はコントラクトのアドレスごとに保存される。
+const privateStatesOf = (
+  providers: PredictionMarketProviders,
+  contractAddress: string,
+) =>
+  providers.privateStateProvider.forContract(
+    contractAddress as ContractAddress,
+  );
+
 export const savePrediction = async (
   providers: PredictionMarketProviders,
+  contractAddress: string,
   team: Team,
   stake: bigint,
 ): Promise<void> => {
+  const privateStates = privateStatesOf(providers, contractAddress);
   const current =
-    (await providers.privateStateProvider.get(
-      PredictionMarketPrivateStateId,
-    )) ?? initialPrivateState;
+    (await privateStates.get(PredictionMarketPrivateStateId)) ??
+    initialPrivateState;
   const salt = current.salt ?? crypto.getRandomValues(new Uint8Array(32));
   const next: PredictionMarketPrivateState = {
     ...current,
@@ -76,20 +87,18 @@ export const savePrediction = async (
     stake,
     salt,
   };
-  await providers.privateStateProvider.set(
-    PredictionMarketPrivateStateId,
-    next,
-  );
+  await privateStates.set(PredictionMarketPrivateStateId, next);
 };
 
 export const getPredictionIdentity = async (
   providers: PredictionMarketProviders,
+  contractAddress: string,
 ): Promise<{
   publicKeyHex: string;
   privateState: PredictionMarketPrivateState;
 }> => {
   const privateState =
-    (await providers.privateStateProvider.get(
+    (await privateStatesOf(providers, contractAddress).get(
       PredictionMarketPrivateStateId,
     )) ?? initialPrivateState;
   return {
@@ -146,10 +155,13 @@ export const subscribeToPredictionMarket = (
     .contractStateObservable(contractAddress, { type: "latest" })
     .pipe(
       Rx.map(
-        (state) =>
-          // biome-ignore lint/suspicious/noExplicitAny: generated ledger accepts runtime state union
+        ({ value }) =>
+          // Midnight.js 6 は台帳の世代付きバイト列で状態を返すので、ledger 9 として読み直す
           PredictionMarket.ledger(
-            state.data as any,
+            deserializeLedger9CompactContractState(
+              value.contractState.serialize(),
+              { caller: "app:subscribeToPredictionMarket" },
+            ).data,
           ) as unknown as PredictionMarketLedgerState,
       ),
     );
