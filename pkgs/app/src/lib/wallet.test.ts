@@ -1,17 +1,14 @@
-import {
-  APIError,
-  type DAppConnectorAPI,
-  type DAppConnectorWalletAPI,
-  type DAppConnectorWalletState,
-  ErrorCodes,
-} from "@midnight-ntwrk/dapp-connector-api";
+import { type APIError, ErrorCodes } from "@midnightntwrk/dapp-connector-api";
 import { describe, expect, it, vi } from "vitest";
 import { WALLET_UNAVAILABLE_MAX_ATTEMPTS } from "@/utils/constants";
 import { NETWORKS } from "@/utils/networks";
-import type { LaceV4Connector, LaceV4WalletAPI } from "@/utils/types";
+import type {
+  LaceV4Connector,
+  LaceV4WalletAPI,
+  WalletAddressState,
+} from "@/utils/types";
 import {
   classifyWalletConnectError,
-  connectWithConnector,
   connectWithLaceV4,
   findLaceConnector,
   isLaceV4Connector,
@@ -21,70 +18,68 @@ import {
   WalletUnavailableError,
 } from "./wallet";
 
-const state: DAppConnectorWalletState = {
+const state: WalletAddressState = {
   address: "mn_addr_preview",
   coinPublicKey: "mn_coin_preview",
   encryptionPublicKey: "mn_enc_preview",
-  addressLegacy: "",
-  coinPublicKeyLegacy: "",
-  encryptionPublicKeyLegacy: "",
 };
 
-function connectorFor(
-  wallet: DAppConnectorWalletAPI,
-  network: "preview" | "preprod" = "preview",
-): DAppConnectorAPI {
+/** dapp-connector-api 4.x の APIError は型だけなので、同じ形のエラーを作る。 */
+function apiError(code: APIError["code"], reason: string): APIError {
+  return Object.assign(new Error(reason), {
+    type: "DAppConnectorAPIError" as const,
+    code,
+    reason,
+  });
+}
+
+/** InitialAPI の表示用フィールドを埋めたテスト用コネクタを作る。 */
+function laceConnector(
+  overrides: Partial<LaceV4Connector> & Pick<LaceV4Connector, "connect">,
+): LaceV4Connector {
   return {
     name: "Midnight Lace",
-    apiVersion: "1.0.0",
-    isEnabled: vi.fn().mockResolvedValue(false),
-    enable: vi.fn().mockResolvedValue(wallet),
-    serviceUriConfig: vi.fn().mockResolvedValue(NETWORKS[network].fallbackUris),
+    icon: "",
+    rdns: "io.lace.midnight",
+    apiVersion: "4.0.0",
+    ...overrides,
   };
 }
 
-describe("Lace Connector API v3 connection", () => {
-  it("uses enable -> serviceUriConfig -> state and returns the public wallet state", async () => {
-    const calls: string[] = [];
-    const wallet: DAppConnectorWalletAPI = {
-      state: vi.fn(async () => {
-        calls.push("state");
-        return state;
+describe("Lace configuration checks", () => {
+  it("rejects a Lace configuration for a different network id", async () => {
+    const wallet = {
+      getConfiguration: vi.fn().mockResolvedValue({
+        ...NETWORKS.preprod.fallbackUris,
+        networkId: "preprod",
       }),
-      balanceAndProveTransaction: vi.fn(),
-      submitTransaction: vi.fn(),
-      balanceTransaction: vi.fn(),
-      proveTransaction: vi.fn(),
-    };
-    const connector = connectorFor(wallet);
-    connector.enable = vi.fn(async () => {
-      calls.push("enable");
-      return wallet;
-    });
-    connector.serviceUriConfig = vi.fn(async () => {
-      calls.push("serviceUriConfig");
-      return NETWORKS.preview.fallbackUris;
-    });
+      getShieldedAddresses: vi.fn(),
+    } as unknown as LaceV4WalletAPI;
 
     await expect(
-      connectWithConnector(connector, "preview"),
-    ).resolves.toMatchObject({
-      wallet,
-      uris: NETWORKS.preview.fallbackUris,
-      state,
-    });
-    expect(calls).toEqual(["enable", "serviceUriConfig", "state"]);
+      connectWithLaceV4(
+        laceConnector({ connect: vi.fn().mockResolvedValue(wallet) }),
+        "preview",
+      ),
+    ).rejects.toBeInstanceOf(NetworkMismatchError);
+    expect(wallet.getShieldedAddresses).not.toHaveBeenCalled();
   });
 
-  it("rejects a Lace URI configuration for a different network", async () => {
+  it("rejects Lace URIs that belong to a different network", async () => {
     const wallet = {
-      state: vi.fn().mockResolvedValue(state),
-    } as unknown as DAppConnectorWalletAPI;
+      getConfiguration: vi
+        .fn()
+        .mockResolvedValue(NETWORKS.preprod.fallbackUris),
+      getShieldedAddresses: vi.fn(),
+    } as unknown as LaceV4WalletAPI;
 
     await expect(
-      connectWithConnector(connectorFor(wallet, "preprod"), "preview"),
+      connectWithLaceV4(
+        laceConnector({ connect: vi.fn().mockResolvedValue(wallet) }),
+        "preview",
+      ),
     ).rejects.toBeInstanceOf(NetworkMismatchError);
-    expect(wallet.state).not.toHaveBeenCalled();
+    expect(wallet.getShieldedAddresses).not.toHaveBeenCalled();
   });
 });
 
@@ -109,9 +104,8 @@ describe("Lace v4 detection", () => {
   });
 
   it("connects with the v4 connector and reads addresses from the connector", async () => {
-    const wallet = {} as DAppConnectorWalletAPI;
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const wallet = {} as LaceV4WalletAPI;
+    const connector = laceConnector({
       connect: vi.fn().mockResolvedValue(wallet),
       getConfiguration: vi
         .fn()
@@ -121,7 +115,7 @@ describe("Lace v4 detection", () => {
         shieldedCoinPublicKey: state.coinPublicKey,
         shieldedEncryptionPublicKey: state.encryptionPublicKey,
       }),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -141,8 +135,7 @@ describe("Lace v4 detection", () => {
         shieldedAddress: "legacy-address",
       }),
     } as unknown as LaceV4WalletAPI;
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const connector = laceConnector({
       connect: vi.fn().mockResolvedValue(wallet),
       getConfiguration: vi
         .fn()
@@ -152,7 +145,7 @@ describe("Lace v4 detection", () => {
         shieldedCoinPublicKey: state.coinPublicKey,
         shieldedEncryptionPublicKey: state.encryptionPublicKey,
       }),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -169,10 +162,9 @@ describe("Lace v4 detection", () => {
         shieldedEncryptionPublicKey: state.encryptionPublicKey,
       }),
     } as unknown as LaceV4WalletAPI;
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const connector = laceConnector({
       connect: vi.fn().mockResolvedValue(wallet),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -186,15 +178,14 @@ describe("Lace v4 detection", () => {
         .fn()
         .mockRejectedValue(new Error("Wallet is unavailable")),
     } as unknown as LaceV4WalletAPI;
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const connector = laceConnector({
       connect: vi.fn().mockResolvedValue(wallet),
       getShieldedAddresses: vi.fn().mockResolvedValue({
         shieldedAddress: state.address,
         shieldedCoinPublicKey: state.coinPublicKey,
         shieldedEncryptionPublicKey: state.encryptionPublicKey,
       }),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -208,8 +199,7 @@ describe("Lace v4 detection", () => {
   it("retries reading addresses while the Lace midnight wallet is still starting", async () => {
     vi.useFakeTimers();
     try {
-      const connector: LaceV4Connector = {
-        apiVersion: "4.0.0",
+      const connector = laceConnector({
         connect: vi.fn().mockResolvedValue({} as LaceV4WalletAPI),
         getConfiguration: vi
           .fn()
@@ -217,17 +207,17 @@ describe("Lace v4 detection", () => {
         getShieldedAddresses: vi
           .fn()
           .mockRejectedValueOnce(
-            new APIError(ErrorCodes.InternalError, "Wallet is unavailable"),
+            apiError(ErrorCodes.InternalError, "Wallet is unavailable"),
           )
           .mockRejectedValueOnce(
-            new APIError(ErrorCodes.InternalError, "Wallet is unavailable"),
+            apiError(ErrorCodes.InternalError, "Wallet is unavailable"),
           )
           .mockResolvedValue({
             shieldedAddress: state.address,
             shieldedCoinPublicKey: state.coinPublicKey,
             shieldedEncryptionPublicKey: state.encryptionPublicKey,
           }),
-      };
+      });
 
       const result = connectWithLaceV4(connector, "preview");
       const assertion = expect(result).resolves.toMatchObject({ state });
@@ -242,8 +232,7 @@ describe("Lace v4 detection", () => {
   it("retries when the extension bridge omits the API error code", async () => {
     vi.useFakeTimers();
     try {
-      const connector: LaceV4Connector = {
-        apiVersion: "4.0.0",
+      const connector = laceConnector({
         connect: vi.fn().mockResolvedValue({} as LaceV4WalletAPI),
         getShieldedAddresses: vi
           .fn()
@@ -253,7 +242,7 @@ describe("Lace v4 detection", () => {
             shieldedCoinPublicKey: state.coinPublicKey,
             shieldedEncryptionPublicKey: state.encryptionPublicKey,
           }),
-      };
+      });
 
       const result = connectWithLaceV4(connector, "preview");
       const assertion = expect(result).resolves.toMatchObject({ state });
@@ -268,15 +257,14 @@ describe("Lace v4 detection", () => {
   it("raises WalletUnavailableError after exhausting startup retries", async () => {
     vi.useFakeTimers();
     try {
-      const connector: LaceV4Connector = {
-        apiVersion: "4.0.0",
+      const connector = laceConnector({
         connect: vi.fn().mockResolvedValue({} as LaceV4WalletAPI),
         getShieldedAddresses: vi
           .fn()
           .mockRejectedValue(
-            new APIError(ErrorCodes.InternalError, "Wallet is unavailable"),
+            apiError(ErrorCodes.InternalError, "Wallet is unavailable"),
           ),
-      };
+      });
 
       const result = connectWithLaceV4(connector, "preview");
       const assertion = expect(result).rejects.toBeInstanceOf(
@@ -295,12 +283,11 @@ describe("Lace v4 detection", () => {
   it("retries connect while the Lace Midnight wallet is starting", async () => {
     vi.useFakeTimers();
     try {
-      const connector: LaceV4Connector = {
-        apiVersion: "4.0.0",
+      const connector = laceConnector({
         connect: vi
           .fn()
           .mockRejectedValueOnce(
-            new APIError(ErrorCodes.InternalError, "Wallet is unavailable"),
+            apiError(ErrorCodes.InternalError, "Wallet is unavailable"),
           )
           .mockResolvedValue({} as LaceV4WalletAPI),
         getShieldedAddresses: vi.fn().mockResolvedValue({
@@ -308,7 +295,7 @@ describe("Lace v4 detection", () => {
           shieldedCoinPublicKey: state.coinPublicKey,
           shieldedEncryptionPublicKey: state.encryptionPublicKey,
         }),
-      };
+      });
 
       const result = connectWithLaceV4(connector, "preview");
       const assertion = expect(result).resolves.toMatchObject({ state });
@@ -321,14 +308,13 @@ describe("Lace v4 detection", () => {
   });
 
   it("explains an invalid Lace network selection", async () => {
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const connector = laceConnector({
       connect: vi
         .fn()
         .mockRejectedValue(
-          new APIError(ErrorCodes.InternalError, "Invalid network ID"),
+          apiError(ErrorCodes.InternalError, "Invalid network ID"),
         ),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -346,10 +332,9 @@ describe("Lace v4 detection", () => {
         };
       }),
     } as unknown as LaceV4WalletAPI;
-    const connector: LaceV4Connector = {
-      apiVersion: "4.0.0",
+    const connector = laceConnector({
       connect: vi.fn().mockResolvedValue(wallet),
-    };
+    });
 
     await expect(
       connectWithLaceV4(connector, "preview"),
@@ -362,16 +347,16 @@ describe("Lace connector error classification", () => {
   it("classifies connector rejection, sync, and preserves internal errors", () => {
     expect(
       classifyWalletConnectError(
-        new APIError(ErrorCodes.Rejected, "User rejected request"),
+        apiError(ErrorCodes.Rejected, "User rejected request"),
       ),
     ).toBeInstanceOf(UserRejectedError);
     expect(
       classifyWalletConnectError(
-        new APIError(ErrorCodes.InternalError, "Wallet is syncing"),
+        apiError(ErrorCodes.InternalError, "Wallet is syncing"),
       ),
     ).toBeInstanceOf(WalletSyncingError);
 
-    const internal = new APIError(
+    const internal = apiError(
       ErrorCodes.InternalError,
       "Indexer is unavailable",
     );
@@ -381,7 +366,7 @@ describe("Lace connector error classification", () => {
   it("classifies the Lace wallet-instance-unavailable error with guidance", () => {
     expect(
       classifyWalletConnectError(
-        new APIError(ErrorCodes.InternalError, "Wallet is unavailable"),
+        apiError(ErrorCodes.InternalError, "Wallet is unavailable"),
       ),
     ).toBeInstanceOf(WalletUnavailableError);
   });

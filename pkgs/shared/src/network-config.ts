@@ -27,8 +27,8 @@ export const MIDNIGHT_NETWORK_ENDPOINTS: Record<
   MidnightNetworkEndpoints
 > = {
   undeployed: {
-    indexer: "http://127.0.0.1:8088/api/v3/graphql",
-    indexerWS: "ws://127.0.0.1:8088/api/v3/graphql/ws",
+    indexer: "http://127.0.0.1:8088/api/v4/graphql",
+    indexerWS: "ws://127.0.0.1:8088/api/v4/graphql/ws",
     node: "http://127.0.0.1:9944",
     proofServer: DEFAULT_PROOF_SERVER_URL,
     faucetUrl: "",

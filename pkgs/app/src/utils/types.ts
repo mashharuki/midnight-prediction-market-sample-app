@@ -1,12 +1,16 @@
 import type {
-  DAppConnectorWalletAPI,
-  DAppConnectorWalletState,
-  ServiceUriConfig,
-} from "@midnight-ntwrk/dapp-connector-api";
-import type { NetworkId } from "./networks";
+  Configuration,
+  ConnectedAPI,
+  InitialAPI,
+} from "@midnightntwrk/dapp-connector-api";
+import type { ServiceUriConfig } from "./networks";
 
+/**
+ * Lace が返す設定。dapp-connector-api 4.x の Configuration を基本に、
+ * 過去の Lace ビルドで見られた別名フィールドも受け付ける。
+ */
 export type LaceV4Configuration = Partial<
-  ServiceUriConfig & {
+  Configuration & {
     indexerUrl: string;
     indexerWsUrl: string;
     indexerWebSocketUrl: string;
@@ -18,6 +22,7 @@ export type LaceV4Configuration = Partial<
   }
 >;
 
+/** getShieldedAddresses() の結果。過去の Lace ビルドの別名フィールドも受け付ける。 */
 export type LaceV4ShieldedAddress = {
   address?: string;
   shieldedAddress?: string;
@@ -27,26 +32,39 @@ export type LaceV4ShieldedAddress = {
   shieldedEncryptionPublicKey?: string;
 };
 
-export type LaceV4WalletAPI = DAppConnectorWalletAPI & {
-  getConfiguration?: () => Promise<LaceV4Configuration>;
-  getShieldedAddresses?: () => Promise<
-    LaceV4ShieldedAddress | LaceV4ShieldedAddress[]
-  >;
-};
+type LaceAddressReader = () => Promise<
+  LaceV4ShieldedAddress | LaceV4ShieldedAddress[]
+>;
 
-/** The current Lace extension connector contract, which is not described by dapp-connector-api v3. */
-export type LaceV4Connector = {
-  apiVersion: string;
-  connect: (networkId: NetworkId) => Promise<LaceV4WalletAPI>;
-  getConfiguration?: () => Promise<LaceV4Configuration>;
-  getShieldedAddresses?: () => Promise<
-    LaceV4ShieldedAddress | LaceV4ShieldedAddress[]
-  >;
-};
-
-/** Minimal shape required for discovery; method capabilities are checked after discovery. */
+/** 検出に必要な最小限の形。connect() などの有無は検出後に確かめる。 */
 export type DetectedLaceConnector = {
   apiVersion: string;
+};
+
+/** connect() が返すウォレット API（4.x の ConnectedAPI）。 */
+export type LaceV4WalletAPI = Omit<
+  ConnectedAPI,
+  "getConfiguration" | "getShieldedAddresses"
+> & {
+  getConfiguration?: () => Promise<LaceV4Configuration>;
+  getShieldedAddresses?: LaceAddressReader;
+};
+
+/**
+ * window.midnight に注入されるコネクタ（4.x の InitialAPI）。
+ * Lace はアドレス・設定の API をコネクタ側にも出すことがあるので、それも任意で受け付ける。
+ */
+export type LaceV4Connector = Omit<InitialAPI, "connect"> & {
+  connect: (networkId: string) => Promise<LaceV4WalletAPI>;
+  getConfiguration?: () => Promise<LaceV4Configuration>;
+  getShieldedAddresses?: LaceAddressReader;
+};
+
+/** ウォレットの shielded アドレスと鍵（getShieldedAddresses() の結果） */
+export type WalletAddressState = {
+  address: string;
+  coinPublicKey: string;
+  encryptionPublicKey: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -55,9 +73,9 @@ export type DetectedLaceConnector = {
 
 /** connectToWallet() の戻り値。ウォレット API・URI 設定・アドレス情報を含む */
 export type WalletConnectionResult = {
-  wallet: DAppConnectorWalletAPI;
+  wallet: LaceV4WalletAPI;
   uris: ServiceUriConfig;
-  state: DAppConnectorWalletState;
+  state: WalletAddressState;
 };
 
 // ---------------------------------------------------------------------------

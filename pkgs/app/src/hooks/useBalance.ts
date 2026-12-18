@@ -1,36 +1,24 @@
-import type { DAppConnectorWalletAPI } from "@midnight-ntwrk/dapp-connector-api";
+import type { BalanceState, LaceV4WalletAPI } from "@/utils/types";
 import { useCallback, useState } from "react";
 import { formatBalance } from "@/lib/utils";
-import type { BalanceState } from "@/utils/types";
 
 export type { BalanceState };
 
 /**
  * ウォレット API から shielded / unshielded / dust 残高を並列取得する。
  *
- * Lace SDK の型定義には残高取得メソッドが含まれていないため、
- * unknown キャストで動的にメソッドの存在を確認してから呼び出す。
  * Promise.allSettled を使うことで、1 つが失敗しても残りの結果を受け取れる。
  */
-async function fetchBalances(walletAPI: DAppConnectorWalletAPI): Promise<{
+async function fetchBalances(walletAPI: LaceV4WalletAPI): Promise<{
   shielded: string;
   unshielded: string;
   dust: string;
 }> {
-  const raw = walletAPI as unknown as Record<string, unknown>;
-
-  // 並列で残高取得を試みる。存在しないメソッドは null を返す。
   const [shieldedResult, unshieldedResult, dustResult] =
     await Promise.allSettled([
-      typeof raw.getShieldedBalances === "function"
-        ? (raw.getShieldedBalances as () => Promise<unknown>)()
-        : Promise.resolve(null),
-      typeof raw.getUnshieldedBalances === "function"
-        ? (raw.getUnshieldedBalances as () => Promise<unknown>)()
-        : Promise.resolve(null),
-      typeof raw.getDustBalance === "function"
-        ? (raw.getDustBalance as () => Promise<unknown>)()
-        : Promise.resolve(null),
+      walletAPI.getShieldedBalances(),
+      walletAPI.getUnshieldedBalances(),
+      walletAPI.getDustBalance(),
     ]);
 
   return {
@@ -55,7 +43,7 @@ async function fetchBalances(walletAPI: DAppConnectorWalletAPI): Promise<{
  * @param walletAPI - 接続済みウォレット API。null の場合は何もしない
  * @returns balanceState: 現在の残高状態 / refresh: 手動更新トリガー関数
  */
-export function useBalance(walletAPI: DAppConnectorWalletAPI | null) {
+export function useBalance(walletAPI: LaceV4WalletAPI | null) {
   const [balanceState, setBalanceState] = useState<BalanceState>({
     status: "idle",
   });

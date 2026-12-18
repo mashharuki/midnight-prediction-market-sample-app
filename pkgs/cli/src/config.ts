@@ -14,11 +14,12 @@
 // limitations under the License.
 
 import path from "node:path";
-import { setNetworkId } from "@midnight-ntwrk/midnight-js-network-id";
 import { DEFAULT_PROOF_SERVER_URL, MIDNIGHT_NETWORK_ENDPOINTS } from "shared";
 export const currentDir = path.resolve(new URL(import.meta.url).pathname, "..");
 
 export interface Config {
+  /** Passed to providers.config and the wallet SDK (replaces setNetworkId). */
+  readonly networkId: string;
   readonly logDir: string;
   readonly indexer: string;
   readonly indexerWS: string;
@@ -36,34 +37,28 @@ const logDirFor = (network: string) =>
   );
 
 export class StandaloneConfig implements Config {
+  networkId = "undeployed";
   logDir = logDirFor("standalone");
-  indexer = "http://127.0.0.1:8088/api/v3/graphql";
-  indexerWS = "ws://127.0.0.1:8088/api/v3/graphql/ws";
+  indexer = MIDNIGHT_NETWORK_ENDPOINTS.undeployed.indexer;
+  indexerWS = MIDNIGHT_NETWORK_ENDPOINTS.undeployed.indexerWS;
   node = "http://127.0.0.1:9944";
   proofServer = DEFAULT_PROOF_SERVER_URL;
-  constructor() {
-    setNetworkId("undeployed");
-  }
 }
 
 export class PreviewConfig implements Config {
+  networkId = "preview";
   logDir = logDirFor("preview");
   indexer = MIDNIGHT_NETWORK_ENDPOINTS.preview.indexer;
   indexerWS = MIDNIGHT_NETWORK_ENDPOINTS.preview.indexerWS;
   node = MIDNIGHT_NETWORK_ENDPOINTS.preview.node;
   proofServer = MIDNIGHT_NETWORK_ENDPOINTS.preview.proofServer;
-  constructor() {
-    setNetworkId("preview");
-  }
 }
 
 export class PreprodConfig implements Config {
+  networkId = "preprod";
   logDir = logDirFor("preprod");
   indexer = MIDNIGHT_NETWORK_ENDPOINTS.preprod.indexer;
   indexerWS = MIDNIGHT_NETWORK_ENDPOINTS.preprod.indexerWS;
   node = MIDNIGHT_NETWORK_ENDPOINTS.preprod.node;
   proofServer = MIDNIGHT_NETWORK_ENDPOINTS.preprod.proofServer;
-  constructor() {
-    setNetworkId("preprod");
-  }
 }

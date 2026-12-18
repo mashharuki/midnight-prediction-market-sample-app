@@ -10,9 +10,9 @@ import wasm from "vite-plugin-wasm";
 
 const _require = createRequire(import.meta.url);
 
-// Resolve onchain-runtime-v3 browser entry explicitly (avoid Node's `node` condition).
-// compact-runtime@0.15.0 is pure ESM and re-exports from onchain-runtime-v3.
-// In Bun's module layout, onchain-runtime-v3 is nested inside compact-runtime's
+// Resolve onchain-runtime-v4 browser entry explicitly (avoid Node's `node` condition).
+// compact-runtime@0.22.0 is pure ESM and re-exports from @midnightntwrk/onchain-runtime-v4.
+// In Bun's module layout, onchain-runtime-v4 is nested inside compact-runtime's
 // Bun cache scope, so locate it from compact-runtime's package.json:
 //   pkg/package.json -> pkg/ -> @midnight-ntwrk/ -> node_modules/
 const _crPkgPath = _require.resolve(
@@ -21,8 +21,8 @@ const _crPkgPath = _require.resolve(
 const _crNodeModules = path.dirname(path.dirname(path.dirname(_crPkgPath)));
 const onchainRuntimeBrowserPath = path.join(
   _crNodeModules,
-  "@midnight-ntwrk",
-  "onchain-runtime-v3",
+  "@midnightntwrk",
+  "onchain-runtime-v4",
   "midnight_onchain_runtime_wasm.js",
 );
 
@@ -32,12 +32,6 @@ const onchainRuntimeBrowserPath = path.join(
 // the paths node-stdlib-browser itself already resolved for its polyfills.
 const utilPkgDir = stdLibBrowser.util as unknown as string;
 const assertPkgDir = stdLibBrowser.assert as unknown as string;
-// @midnight-ntwrk/midnight-js-utils IS a direct dependency, but its package.json
-// "exports" map doesn't expose "./package.json", so resolve its main entry file
-// directly instead of walking up from the package root.
-const midnightJsUtilsCjsEntry = _require.resolve(
-  "@midnight-ntwrk/midnight-js-utils",
-);
 const cryptoPkgDir = stdLibBrowser.crypto as unknown as string;
 // crypto-browserify's own legacy CJS dependency tree (cipher-base, hash-base,
 // randombytes, asn1.js, ...) references bare Node builtin specifiers like
@@ -57,24 +51,24 @@ const semverEntry = _require.resolve("semver");
 // React CJS→ESM named export interop natively. All React packages have
 // needsInterop:true which makes Vite generate proxy modules with named exports.
 // The shim created a second React instance causing "Invalid hook call".
-// NOTE: compactRuntimeEsmShimPlugin was removed. compact-runtime@0.15.0 is pure
+// NOTE: compactRuntimeEsmShimPlugin was removed. compact-runtime@0.22.0 is pure
 // ESM and no longer requires a CJS→ESM shim. WASM loading is handled by
 // vite-plugin-wasm and optimizeDeps.exclude.
 /**
- * Virtual ESM shim for @midnight-ntwrk/onchain-runtime-v3.
+ * Virtual ESM shim for @midnightntwrk/onchain-runtime-v4.
  *
- * onchain-runtime-v3 uses top-level await for WASM initialization which
+ * onchain-runtime-v4 uses top-level await for WASM initialization which
  * esbuild cannot handle. This plugin redirects the import to the explicit
  * browser WASM entry point, bypassing the Node.js conditional export.
  */
-function onchainRuntimeV3ShimPlugin(onchainRuntimePath: string): Plugin {
-  const ONCHAIN_RUNTIME_V3_ID = "@midnight-ntwrk/onchain-runtime-v3";
+function onchainRuntimeShimPlugin(onchainRuntimePath: string): Plugin {
+  const ONCHAIN_RUNTIME_ID = "@midnightntwrk/onchain-runtime-v4";
 
   return {
-    name: "onchain-runtime-v3-shim",
+    name: "onchain-runtime-v4-shim",
     enforce: "pre",
     resolveId(id) {
-      if (id === ONCHAIN_RUNTIME_V3_ID) {
+      if (id === ONCHAIN_RUNTIME_ID) {
         return onchainRuntimePath;
       }
     },
@@ -294,7 +288,7 @@ interface CjsInteropEntry {
  *
  * Several unrelated CJS modules reachable from this app (the `util` Node
  * polyfill pulled in by node-stdlib-browser's `vm`/`stream` aliases, the
- * `assert` polyfill, and @midnight-ntwrk/midnight-js-utils's CJS build)
+ * `assert` polyfill, ...)
  * exhibit the same failure: some internal helper submodule gets wrapped in an
  * IIFE correctly, but the entry file's top-level `exports.foo = ...` /
  * `module.exports = ...` assignments are left as bare, unbound references —
@@ -399,36 +393,12 @@ export default defineConfig({
         entryFile: "build/assert.js",
       },
       {
-        specifiers: ["@midnight-ntwrk/midnight-js-utils"],
-        pkgDir: path.dirname(midnightJsUtilsCjsEntry),
-        entryFile: path.basename(midnightJsUtilsCjsEntry),
-        // wallet-sdk-address-format is ESM-only and pulls in @midnight-ntwrk/ledger-v8's
-        // .wasm loading, which esbuild can't bundle standalone here — it already
-        // resolves fine as a normal Rollup import elsewhere in the app, so leave it
-        // external and manually re-export midnight-js-utils' known named members
-        // (see the `namedExports` doc comment on CjsInteropEntry for why).
-        external: ["@midnight-ntwrk/wallet-sdk-address-format"],
-        namedExports: [
-          "assertDefined",
-          "assertIsContractAddress",
-          "assertIsHex",
-          "assertUndefined",
-          "fromHex",
-          "isHex",
-          "parseCoinPublicKeyToHex",
-          "parseEncPublicKeyToHex",
-          "parseHex",
-          "toHex",
-          "ttlOneHour",
-        ],
-      },
-      {
         specifiers: ["crypto", "node:crypto"],
         pkgDir: cryptoPkgDir,
         entryFile: "index.js",
         // Node's `crypto` (randomBytes/pbkdf2Sync/createCipheriv/createDecipheriv/
         // createHash) genuinely IS used at runtime, to encrypt the private-state
-        // (move/salt) LevelDB store — see @midnight-ntwrk/midnight-js-level-private-state-provider.
+        // (move/salt) LevelDB store — see @midnightntwrk/midnight-js-level-private-state-provider.
         // crypto-browserify's legacy dependency tree references bare Node builtins
         // (stream, vm, util, ...) that esbuild can't resolve standalone; alias
         // them to the same polyfills node-stdlib-browser resolves elsewhere so
@@ -491,7 +461,7 @@ export default defineConfig({
         entryFile: path.basename(semverEntry),
       },
     ]),
-    onchainRuntimeV3ShimPlugin(onchainRuntimeBrowserPath),
+    onchainRuntimeShimPlugin(onchainRuntimeBrowserPath),
     react(),
     tailwindcss(),
     wasm(),
@@ -532,7 +502,7 @@ export default defineConfig({
       // directly, but crypto-browserify's legacy CJS dependency tree (hash-base,
       // cipher-base, ...) does `require("stream").Transform` and
       // `Transform.call(this)` in its constructors, and `crypto` itself is
-      // needed by @midnight-ntwrk/midnight-js-level-private-state-provider to
+      // needed by @midnightntwrk/midnight-js-level-private-state-provider to
       // encrypt the private-state LevelDB store. Without these three aliased,
       // the dev server's esbuild-based dep optimizer resolves them to Vite's
       // default "browser-external" stub (a Proxy that warns and returns
@@ -554,16 +524,12 @@ export default defineConfig({
   },
   optimizeDeps: {
     // Exclude packages that esbuild cannot handle:
-    // - onchain-runtime-v3: ESM with top-level await for WASM initialization
-    // - onchain-runtime: legacy name (kept for safety)
-    // compact-runtime@0.15.0 IS pre-bundled by esbuild. Its import of
-    // onchain-runtime-v3 is marked external (excluded above), so esbuild
+    // - onchain-runtime-v4 / ledger-v9: ESM with top-level await for WASM initialization
+    // compact-runtime@0.22.0 IS pre-bundled by esbuild. Its import of
+    // onchain-runtime-v4 is marked external (excluded above), so esbuild
     // doesn't try to process TLA. The shim plugin handles the import at
     // request time, serving the browser WASM entry as native ESM.
-    exclude: [
-      "@midnight-ntwrk/onchain-runtime",
-      "@midnight-ntwrk/onchain-runtime-v3",
-    ],
+    exclude: ["@midnightntwrk/onchain-runtime-v4", "@midnightntwrk/ledger-v9"],
     // Pre-bundle the contract workspace package so esbuild can transform the
     // compiled Compact contract (managed/counter/contract/index.cjs) from CJS
     // to ESM. Without this, Vite serves index.cjs raw and `require()` fails in

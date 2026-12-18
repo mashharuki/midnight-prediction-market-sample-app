@@ -15,56 +15,58 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { CompiledContract } from "@midnight-ntwrk/compact-js";
+import { CompiledContract } from "@midnightntwrk/compact-js";
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
-import type { ContractAddress } from "@midnight-ntwrk/compact-runtime";
-import * as ledger from "@midnight-ntwrk/ledger-v8";
-import { unshieldedToken } from "@midnight-ntwrk/ledger-v8";
+import * as ledger from "@midnightntwrk/ledger-v9";
 import {
   deployContract,
   findDeployedContract,
-} from "@midnight-ntwrk/midnight-js-contracts";
-import { httpClientProofProvider } from "@midnight-ntwrk/midnight-js-http-client-proof-provider";
-import { indexerPublicDataProvider } from "@midnight-ntwrk/midnight-js-indexer-public-data-provider";
-import { levelPrivateStateProvider } from "@midnight-ntwrk/midnight-js-level-private-state-provider";
-import { getNetworkId } from "@midnight-ntwrk/midnight-js-network-id";
-import { NodeZkConfigProvider } from "@midnight-ntwrk/midnight-js-node-zk-config-provider";
-import type {
-  FinalizedTxData,
-  MidnightProvider,
-  WalletProvider,
-} from "@midnight-ntwrk/midnight-js-types";
+} from "@midnightntwrk/midnight-js-contracts";
+import { httpClientProofProvider } from "@midnightntwrk/midnight-js-http-client-proof-provider";
+import { indexerPublicDataProvider } from "@midnightntwrk/midnight-js-indexer-public-data-provider";
+import { levelPrivateStateProvider } from "@midnightntwrk/midnight-js-level-private-state-provider";
+import { NodeZkConfigProvider } from "@midnightntwrk/midnight-js-node-zk-config-provider";
+import {
+  createMidnightProviderFromHandlers,
+  createWalletProviderFromHandlers,
+  type FinalizedTxRead,
+  type MidnightProvider,
+  type WalletProvider,
+} from "@midnightntwrk/midnight-js-types";
 import {
   assertIsContractAddress,
+  deserializeLedger9CompactContractState,
   toHex,
-} from "@midnight-ntwrk/midnight-js-utils";
+  ttlOneHour,
+} from "@midnightntwrk/midnight-js-utils";
 import {
+  createKeystore,
+  type DefaultConfiguration,
+  DefaultForkSchedule,
+  DustWallet,
+  generateRandomSeed,
+  InMemoryTransactionHistoryStorage,
   MidnightBech32m,
+  mergeWalletEntries,
+  ProtocolVersion,
+  PublicKey,
   ShieldedAddress,
   ShieldedCoinPublicKey,
   ShieldedEncryptionPublicKey,
-} from "@midnight-ntwrk/wallet-sdk-address-format";
-import { DustWallet } from "@midnight-ntwrk/wallet-sdk-dust-wallet";
-import { WalletFacade } from "@midnight-ntwrk/wallet-sdk-facade";
-import {
-  generateRandomSeed,
-  HDWallet,
-  Roles,
-} from "@midnight-ntwrk/wallet-sdk-hd";
-import { ShieldedWallet } from "@midnight-ntwrk/wallet-sdk-shielded";
-import {
-  createKeystore,
-  InMemoryTransactionHistoryStorage,
-  PublicKey,
+  ShieldedWallet,
   type UnshieldedKeystore,
   UnshieldedWallet,
-} from "@midnight-ntwrk/wallet-sdk-unshielded-wallet";
+  WalletEntrySchema,
+  WalletFacade,
+  WalletSeeds,
+  WalletTransaction,
+} from "@midnightntwrk/wallet-sdk";
+import * as WalletLedger9 from "@midnightntwrk/wallet-sdk/ledger/v9";
 import { Buffer } from "buffer";
 import {
   createInitialPredictionMarketPrivateState,
   PredictionMarket,
-  type PredictionMarketPrivateState,
   predictionMarketWitnesses,
 } from "contract";
 import type { Logger } from "pino";
@@ -90,110 +92,117 @@ globalThis.WebSocket = WebSocket;
 
 export interface WalletContext {
   wallet: WalletFacade;
+  seeds: WalletSeeds;
+  networkId: string;
   shieldedSecretKeys: ledger.ZswapSecretKeys;
   dustSecretKey: ledger.DustSecretKey;
   unshieldedKeystore: UnshieldedKeystore;
 }
 
-/**
- * Sign all unshielded offers in a transaction's intents, using the correct
- * proof marker for Intent.deserialize. This works around a bug in the wallet
- * SDK where signRecipe hardcodes 'pre-proof', which fails for proven
- * (UnboundTransaction) intents that contain 'proof' data.
- */
-const signTransactionIntents = (
-  tx: { intents?: Map<number, any> },
-  signFn: (payload: Uint8Array) => ledger.Signature,
-  proofMarker: "proof" | "pre-proof",
-): void => {
-  if (!tx.intents || tx.intents.size === 0) return;
+/** The NIGHT token's raw id, as the wallet keys its unshielded balances. */
+const nightTokenRaw = (): string => ledger.unshieldedToken().raw;
 
-  for (const segment of tx.intents.keys()) {
-    const intent = tx.intents.get(segment);
-    if (!intent) continue;
+// ─── midnight-js 6 ↔ wallet SDK bridge ───────────────────────────────────────
+//
+// midnight-js 6 hands the wallet transaction *handles* sealed per ledger era.
+// The wallet SDK has its own copy of the ledger classes, so a handle is
+// re-decoded from its bytes with the wallet's copy, adopted at the chain's
+// active protocol version, and the finalized result goes back as bytes.
+// Ported from midnight-js v6.0.0 testkit-js (wallet-transaction.ts).
 
-    // Clone the intent with the correct proof marker.
-    // The wallet SDK bug hardcodes 'pre-proof' here, which fails for
-    // proven (UnboundTransaction) intents that use 'proof'.
-    const cloned = ledger.Intent.deserialize<
-      ledger.SignatureEnabled,
-      ledger.Proofish,
-      ledger.PreBinding
-    >("signature", proofMarker, "pre-binding", intent.serialize());
+type WalletStage = "Unbound" | "Finalized";
 
-    const sigData = cloned.signatureData(segment);
-    const signature = signFn(sigData);
+const walletDecoders = {
+  Unbound: (bytes: Uint8Array) =>
+    WalletLedger9.Transaction.deserialize(
+      "signature",
+      "proof",
+      "pre-binding",
+      bytes,
+    ),
+  Finalized: (bytes: Uint8Array) =>
+    WalletLedger9.Transaction.deserialize(
+      "signature",
+      "proof",
+      "binding",
+      bytes,
+    ),
+} as const;
 
-    if (cloned.fallibleUnshieldedOffer) {
-      const sigs = cloned.fallibleUnshieldedOffer.inputs.map(
-        (_: ledger.UtxoSpend, i: number) =>
-          cloned.fallibleUnshieldedOffer!.signatures.at(i) ?? signature,
-      );
-      cloned.fallibleUnshieldedOffer =
-        cloned.fallibleUnshieldedOffer.addSignatures(sigs);
-    }
+const activeProtocolVersion = async (wallet: WalletFacade) =>
+  (await Rx.firstValueFrom(wallet.state())).activeProtocolVersion;
 
-    if (cloned.guaranteedUnshieldedOffer) {
-      const sigs = cloned.guaranteedUnshieldedOffer.inputs.map(
-        (_: ledger.UtxoSpend, i: number) =>
-          cloned.guaranteedUnshieldedOffer!.signatures.at(i) ?? signature,
-      );
-      cloned.guaranteedUnshieldedOffer =
-        cloned.guaranteedUnshieldedOffer.addSignatures(sigs);
-    }
+const adoptInWallet = async <S extends WalletStage>(
+  wallet: WalletFacade,
+  stage: S,
+  tx: { serialize(): Uint8Array },
+): Promise<WalletTransaction<S>> =>
+  WalletTransaction.adopt(
+    stage,
+    walletDecoders[stage](tx.serialize()),
+    await activeProtocolVersion(wallet),
+  ) as WalletTransaction<S>;
 
-    tx.intents.set(segment, cloned);
+const finalizedFromWallet = async (
+  wallet: WalletFacade,
+  handle: WalletTransaction<"Finalized">,
+): Promise<Uint8Array> => {
+  const epoch = ProtocolVersion.epochOf(
+    await activeProtocolVersion(wallet),
+    DefaultForkSchedule.v9,
+  );
+  const unwrapped = WalletTransaction.unwrapWithin<{
+    serialize(): Uint8Array;
+  }>(handle, epoch);
+  if (unwrapped._tag === "Left") {
+    throw unwrapped.left;
   }
+  return unwrapped.right.serialize();
 };
 
 /**
- * Create the unified WalletProvider & MidnightProvider for midnight-js.
- * This bridges the wallet-sdk-facade to the midnight-js contract API by
- * implementing balance, sign, finalize, and submit operations.
+ * Create the unified WalletProvider & MidnightProvider for midnight-js 6.
+ * Only ledger 9 (the current era) is served; ledger 8 is declared unserved.
  */
-export const createWalletAndMidnightProvider = async (
+export const createWalletAndMidnightProvider = (
   ctx: WalletContext,
-): Promise<WalletProvider & MidnightProvider> => {
-  const state = await Rx.firstValueFrom(
-    ctx.wallet.state().pipe(Rx.filter((s) => s.isSynced)),
-  );
-  return {
-    getCoinPublicKey() {
-      return state.shielded.coinPublicKey.toHexString();
-    },
-    getEncryptionPublicKey() {
-      return state.shielded.encryptionPublicKey.toHexString();
-    },
-    async balanceTx(tx, ttl?) {
+): WalletProvider & MidnightProvider => {
+  const walletProvider = createWalletProviderFromHandlers({
+    v8: undefined,
+    v9: async (tx, ttl) => {
       const recipe = await ctx.wallet.balanceUnboundTransaction(
-        tx,
-        {
-          shieldedSecretKeys: ctx.shieldedSecretKeys,
-          dustSecretKey: ctx.dustSecretKey,
-        },
-        { ttl: ttl ?? new Date(Date.now() + 30 * 60 * 1000) },
+        await adoptInWallet(ctx.wallet, "Unbound", tx),
+        { ttl: ttl ?? ttlOneHour() },
       );
-
-      // Work around wallet SDK bug: signRecipe uses hardcoded 'pre-proof'
-      // marker when cloning intents, but proven (UnboundTransaction) intents
-      // have 'proof' data, causing "Failed to clone intent". We sign manually
-      // with the correct proof markers.
-      const signFn = (payload: Uint8Array) =>
-        ctx.unshieldedKeystore.signData(payload);
-      signTransactionIntents(recipe.baseTransaction, signFn, "proof");
-      if (recipe.balancingTransaction) {
-        signTransactionIntents(
-          recipe.balancingTransaction,
-          signFn,
-          "pre-proof",
-        );
-      }
-
-      return ctx.wallet.finalizeRecipe(recipe);
+      // wallet SDK 5 signs with the right proof markers itself, so the
+      // manual signing workaround used with wallet SDK 3 is no longer needed.
+      const signed = await ctx.wallet.signRecipe(recipe, (payload) =>
+        ctx.unshieldedKeystore.signDataAsync(payload),
+      );
+      return finalizedFromWallet(
+        ctx.wallet,
+        await ctx.wallet.finalizeRecipe(signed),
+      );
     },
-    submitTx(tx) {
-      return ctx.wallet.submitTransaction(tx) as any;
-    },
+    getCoinPublicKey: () => ctx.shieldedSecretKeys.coinPublicKey,
+    getEncryptionPublicKey: () => ctx.shieldedSecretKeys.encryptionPublicKey,
+  });
+  const midnightProvider = createMidnightProviderFromHandlers({
+    v8: undefined,
+    v9: async (tx) =>
+      ctx.wallet.submitTransaction(
+        await adoptInWallet(ctx.wallet, "Finalized", tx),
+      ),
+  });
+  return {
+    ...walletProvider,
+    ...midnightProvider,
+    supportedEras: walletProvider.supportedEras,
+    balanceTx: walletProvider.balanceTx.bind(walletProvider),
+    submitTx: midnightProvider.submitTx.bind(midnightProvider),
+    getCoinPublicKey: walletProvider.getCoinPublicKey.bind(walletProvider),
+    getEncryptionPublicKey:
+      walletProvider.getEncryptionPublicKey.bind(walletProvider),
   };
 };
 
@@ -212,58 +221,35 @@ export const waitForFunds = (wallet: WalletFacade): Promise<bigint> =>
     wallet.state().pipe(
       Rx.throttleTime(10_000),
       Rx.filter((state) => state.isSynced),
-      Rx.map((s) => s.unshielded.balances[unshieldedToken().raw] ?? 0n),
+      Rx.map((s) => s.unshielded.balances[nightTokenRaw()] ?? 0n),
       Rx.filter((balance) => balance > 0n),
     ),
   );
 
-const buildShieldedConfig = ({
+/** One configuration for all three wallets (wallet SDK 5 shape). */
+const buildWalletConfiguration = ({
+  networkId,
   indexer,
   indexerWS,
   node,
   proofServer,
 }: Config) => ({
-  networkId: getNetworkId(),
+  forks: DefaultForkSchedule,
+  networkId,
   indexerClientConnection: {
     indexerHttpUrl: indexer,
     indexerWsUrl: indexerWS,
-    keepAlive: 0,
   },
-  // Default batchSize is 10, giving 1.2M/10 × 4ms = ~80min scheduling overhead on preprod.
-  // 1000 reduces this to ~5 seconds.
-  batchSize: 1000,
   provingServerUrl: new URL(proofServer),
   relayURL: new URL(node.replace(/^http/, "ws")),
-});
-
-const buildUnshieldedConfig = ({ indexer, indexerWS }: Config) => ({
-  networkId: getNetworkId(),
-  indexerClientConnection: {
-    indexerHttpUrl: indexer,
-    indexerWsUrl: indexerWS,
-    keepAlive: 0,
-  },
-  txHistoryStorage: new InMemoryTransactionHistoryStorage(),
-});
-
-const buildDustConfig = ({
-  indexer,
-  indexerWS,
-  node,
-  proofServer,
-}: Config) => ({
-  networkId: getNetworkId(),
+  txHistoryStorage: new InMemoryTransactionHistoryStorage(
+    WalletEntrySchema,
+    mergeWalletEntries,
+  ),
   costParameters: {
     additionalFeeOverhead: 300_000_000_000_000n,
     feeBlocksMargin: 5,
   },
-  indexerClientConnection: {
-    indexerHttpUrl: indexer,
-    indexerWsUrl: indexerWS,
-    keepAlive: 0,
-  },
-  provingServerUrl: new URL(proofServer),
-  relayURL: new URL(node.replace(/^http/, "ws")),
 });
 
 // ─── Wallet State Cache ───────────────────────────────────────────────────────
@@ -305,31 +291,6 @@ const persistWalletState = async (
   } catch {
     // キャッシュ保存失敗は致命的ではないので無視
   }
-};
-
-// ─── Key Derivation ───────────────────────────────────────────────────────────
-
-/**
- * Derive HD wallet keys for all three roles (Zswap, NightExternal, Dust)
- * from a hex-encoded seed using BIP-44 style derivation at account 0, index 0.
- */
-const deriveKeysFromSeed = (seed: string) => {
-  const hdWallet = HDWallet.fromSeed(Buffer.from(seed, "hex"));
-  if (hdWallet.type !== "seedOk") {
-    throw new Error("Failed to initialize HDWallet from seed");
-  }
-
-  const derivationResult = hdWallet.hdWallet
-    .selectAccount(0)
-    .selectRoles([Roles.Zswap, Roles.NightExternal, Roles.Dust])
-    .deriveKeysAt(0);
-
-  if (derivationResult.type !== "keysDerived") {
-    throw new Error("Failed to derive keys");
-  }
-
-  hdWallet.hdWallet.clear();
-  return derivationResult.keys;
 };
 
 /**
@@ -388,7 +349,9 @@ const registerForDustGeneration = async (
 
   // Only register coins that haven't been designated yet
   const nightUtxos = state.unshielded.availableCoins.filter(
-    (coin: any) => coin.meta?.registeredForDustGeneration !== true,
+    (coin) =>
+      coin.utxo.type === nightTokenRaw() &&
+      coin.meta.registeredForDustGeneration !== true,
   );
   if (nightUtxos.length === 0) {
     // All coins already registered — just wait for dust to generate
@@ -410,7 +373,7 @@ const registerForDustGeneration = async (
       const recipe = await wallet.registerNightUtxosForDustGeneration(
         nightUtxos,
         unshieldedKeystore.getPublicKey(),
-        (payload) => unshieldedKeystore.signData(payload),
+        (payload) => unshieldedKeystore.signDataAsync(payload),
       );
       const finalized = await wallet.finalizeRecipe(recipe);
       await wallet.submitTransaction(finalized);
@@ -434,12 +397,11 @@ const registerForDustGeneration = async (
  * wallet types (Shielded, Unshielded, Dust) with their addresses and balances.
  */
 const printWalletSummary = (
-  state: any,
+  state: Awaited<ReturnType<typeof waitForSync>>,
   unshieldedKeystore: UnshieldedKeystore,
+  networkId: string,
 ) => {
-  const networkId = getNetworkId();
-  const unshieldedBalance =
-    state.unshielded.balances[unshieldedToken().raw] ?? 0n;
+  const unshieldedBalance = state.unshielded.balances[nightTokenRaw()] ?? 0n;
 
   // Build the bech32m shielded address from coin + encryption public keys
   const coinPubKey = ShieldedCoinPublicKey.fromHexString(
@@ -490,58 +452,63 @@ export const buildWalletAndWaitForFunds = async (
 ): Promise<WalletContext> => {
   console.log("");
 
-  const networkId = getNetworkId();
+  const networkId = config.networkId;
   const cacheDir = walletCacheDir(networkId, seed);
 
-  // Derive HD keys and initialize the three sub-wallets
-  const { wallet, shieldedSecretKeys, dustSecretKey, unshieldedKeystore } =
-    await withStatus("Building wallet", async () => {
-      const keys = deriveKeysFromSeed(seed);
-      const shieldedSecretKeys = ledger.ZswapSecretKeys.fromSeed(
-        keys[Roles.Zswap],
-      );
-      const dustSecretKey = ledger.DustSecretKey.fromSeed(keys[Roles.Dust]);
-      const unshieldedKeystore = createKeystore(
-        keys[Roles.NightExternal],
-        networkId,
-      );
+  // Derive the three wallets' seeds (account 0, index 0, NightExternal) and start them
+  const {
+    wallet,
+    seeds,
+    shieldedSecretKeys,
+    dustSecretKey,
+    unshieldedKeystore,
+  } = await withStatus("Building wallet", async () => {
+    const seeds = WalletSeeds.fromMasterSeed(Buffer.from(seed, "hex"));
+    const shieldedSecretKeys = ledger.ZswapSecretKeys.fromSeed(seeds.shielded);
+    const dustSecretKey = ledger.DustSecretKey.fromSeed(seeds.dust);
+    const unshieldedKeystore = createKeystore(
+      { kind: "schnorr", secret: seeds.unshielded },
+      networkId,
+    );
 
-      const walletConfig = {
-        ...buildShieldedConfig(config),
-        ...buildUnshieldedConfig(config),
-        ...buildDustConfig(config),
-      };
+    const walletConfig = buildWalletConfiguration(config);
 
-      // Load cached states so wallets resume from last checkpoint instead of genesis
-      const shieldedCache = loadCachedState(cacheDir, "shielded");
-      const unshieldedCache = loadCachedState(cacheDir, "unshielded");
-      const dustCache = loadCachedState(cacheDir, "dust");
-      const fromCache = shieldedCache && unshieldedCache && dustCache;
+    // Load cached states so wallets resume from last checkpoint instead of genesis
+    const shieldedCache = loadCachedState(cacheDir, "shielded");
+    const unshieldedCache = loadCachedState(cacheDir, "unshielded");
+    const dustCache = loadCachedState(cacheDir, "dust");
+    const fromCache = shieldedCache && unshieldedCache && dustCache;
 
-      const wallet = await WalletFacade.init({
-        configuration: walletConfig,
-        shielded: (cfg) =>
-          fromCache
-            ? ShieldedWallet(cfg).restore(shieldedCache)
-            : ShieldedWallet(cfg).startWithSecretKeys(shieldedSecretKeys),
-        unshielded: (cfg) =>
-          fromCache
-            ? UnshieldedWallet(cfg).restore(unshieldedCache)
-            : UnshieldedWallet(cfg).startWithPublicKey(
-                PublicKey.fromKeyStore(unshieldedKeystore),
-              ),
-        dust: (cfg) =>
-          fromCache
-            ? DustWallet(cfg).restore(dustCache)
-            : DustWallet(cfg).startWithSecretKey(
-                dustSecretKey,
-                ledger.LedgerParameters.initialParameters().dust,
-              ),
-      });
-      await wallet.start(shieldedSecretKeys, dustSecretKey);
+    const [shielded, unshielded, dust] = await Promise.all([
+      fromCache
+        ? ShieldedWallet(walletConfig).restore(shieldedCache)
+        : ShieldedWallet(walletConfig).startWithSeed(seeds.shielded),
+      fromCache
+        ? UnshieldedWallet(walletConfig).restore(unshieldedCache)
+        : UnshieldedWallet(walletConfig).startWithPublicKey(
+            PublicKey.fromKeyStore(unshieldedKeystore),
+          ),
+      fromCache
+        ? DustWallet(walletConfig).restore(dustCache)
+        : DustWallet(walletConfig).startWithSeed(seeds.dust),
+    ]);
 
-      return { wallet, shieldedSecretKeys, dustSecretKey, unshieldedKeystore };
+    const wallet = await WalletFacade.init({
+      configuration: walletConfig as DefaultConfiguration,
+      shielded: () => shielded,
+      unshielded: () => unshielded,
+      dust: () => dust,
     });
+    await wallet.start(seeds);
+
+    return {
+      wallet,
+      seeds,
+      shieldedSecretKeys,
+      dustSecretKey,
+      unshieldedKeystore,
+    };
+  });
 
   // Show unshielded address immediately so user can fund via faucet while syncing
   const DIV = DIVIDER;
@@ -571,10 +538,10 @@ ${
   await persistWalletState(wallet, cacheDir);
 
   // Display the full wallet summary with all addresses and balances
-  printWalletSummary(syncedState, unshieldedKeystore);
+  printWalletSummary(syncedState, unshieldedKeystore, networkId);
 
   // Check if wallet has funds; if not, wait for incoming tokens
-  const balance = syncedState.unshielded.balances[unshieldedToken().raw] ?? 0n;
+  const balance = syncedState.unshielded.balances[nightTokenRaw()] ?? 0n;
   if (balance === 0n) {
     const fundedBalance = await withStatus("Waiting for incoming tokens", () =>
       waitForFunds(wallet),
@@ -585,7 +552,14 @@ ${
   // Register NIGHT UTXOs for dust generation (required for tx fees on Preprod/Preview)
   await registerForDustGeneration(wallet, unshieldedKeystore);
 
-  return { wallet, shieldedSecretKeys, dustSecretKey, unshieldedKeystore };
+  return {
+    wallet,
+    seeds,
+    networkId,
+    shieldedSecretKeys,
+    dustSecretKey,
+    unshieldedKeystore,
+  };
 };
 
 /**
@@ -595,7 +569,7 @@ ${
 export const buildFreshWallet = async (
   config: Config,
 ): Promise<WalletContext> => {
-  const seed = toHex(Buffer.from(generateRandomSeed()));
+  const seed = toHex(generateRandomSeed());
   const DIV = DIVIDER;
   console.log(`
 ${DIV}
@@ -626,7 +600,7 @@ export const getDustBalance = async (
   const pendingCoins = state.dust.pendingCoins.length;
   // Sum pending coin initial values for a rough pending balance
   const pending = state.dust.pendingCoins.reduce(
-    (sum, c) => sum + c.initialValue,
+    (sum, c) => sum + c.token.initialValue,
     0n,
   );
   return { available, pending, availableCoins, pendingCoins };
@@ -661,7 +635,7 @@ export const monitorDustBalance = async (
       const pendingCoins = state.dust.pendingCoins.length;
 
       const registeredNight = state.unshielded.availableCoins.filter(
-        (coin: any) => coin.meta?.registeredForDustGeneration === true,
+        (coin) => coin.meta.registeredForDustGeneration === true,
       ).length;
       const totalNight = state.unshielded.availableCoins.length;
 
@@ -726,7 +700,7 @@ export const configurePredictionMarketProviders = async (
   config: Config,
   accountId?: string,
 ): Promise<PredictionMarketProviders> => {
-  const walletAndMidnightProvider = await createWalletAndMidnightProvider(ctx);
+  const walletAndMidnightProvider = createWalletAndMidnightProvider(ctx);
   const effectiveAccountId =
     accountId ?? walletAndMidnightProvider.getCoinPublicKey();
   const storagePassword = `${Buffer.from(effectiveAccountId, "hex").toString("base64")}!`;
@@ -753,6 +727,8 @@ export const configurePredictionMarketProviders = async (
     ),
     walletProvider: walletAndMidnightProvider,
     midnightProvider: walletAndMidnightProvider,
+    // midnight-js 5+ reads the network id from here instead of setNetworkId()
+    config: { networkId: config.networkId, ttlSeconds: 3600 },
   };
 };
 
@@ -794,21 +770,30 @@ export const joinPredictionMarket = async (
   return contract as unknown as DeployedPredictionMarketContract;
 };
 
+const privateStatesOf = (
+  providers: PredictionMarketProviders,
+  contract: DeployedPredictionMarketContract,
+) =>
+  providers.privateStateProvider.forContract(
+    contract.deployTxData.public.contractAddress,
+  );
+
 export const commitPrediction = async (
   providers: PredictionMarketProviders,
   contract: DeployedPredictionMarketContract,
   team: number,
   stake: bigint,
-): Promise<FinalizedTxData> => {
+): Promise<FinalizedTxRead> => {
   logger.info(`Committing prediction for team ${team} with stake ${stake}...`);
   const salt = new Uint8Array(32);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (globalThis as any).crypto.getRandomValues(salt);
+  // midnight-js 5+: private state is scoped to a contract address
+  const privateStates = privateStatesOf(providers, contract);
   const current =
-    (await providers.privateStateProvider.get(
-      PredictionMarketPrivateStateId,
-    )) ?? createInitialPredictionMarketPrivateState();
-  await providers.privateStateProvider.set(PredictionMarketPrivateStateId, {
+    (await privateStates.get(PredictionMarketPrivateStateId)) ??
+    createInitialPredictionMarketPrivateState();
+  await privateStates.set(PredictionMarketPrivateStateId, {
     ...current,
     selectedTeam: team,
     stake,
@@ -821,45 +806,45 @@ export const commitPrediction = async (
   logger.info(
     `Commit TX ${finalizedTxData.public.txId} added in block ${finalizedTxData.public.blockHeight}`,
   );
-  return finalizedTxData.public as FinalizedTxData;
+  return finalizedTxData.public as FinalizedTxRead;
 };
 
 export const revealPrediction = async (
   contract: DeployedPredictionMarketContract,
-): Promise<FinalizedTxData> => {
+): Promise<FinalizedTxRead> => {
   logger.info("Revealing prediction...");
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const finalizedTxData = await (contract as any).callTx.reveal_prediction();
   logger.info(
     `Reveal TX ${finalizedTxData.public.txId} added in block ${finalizedTxData.public.blockHeight}`,
   );
-  return finalizedTxData.public as FinalizedTxData;
+  return finalizedTxData.public as FinalizedTxRead;
 };
 
 export const closePredictions = async (
   contract: DeployedPredictionMarketContract,
-): Promise<FinalizedTxData> =>
+): Promise<FinalizedTxRead> =>
   (await (contract as any).callTx.close_predictions())
-    .public as FinalizedTxData;
+    .public as FinalizedTxRead;
 
 export const closeReveal = async (
   contract: DeployedPredictionMarketContract,
-): Promise<FinalizedTxData> =>
-  (await (contract as any).callTx.close_reveal()).public as FinalizedTxData;
+): Promise<FinalizedTxRead> =>
+  (await (contract as any).callTx.close_reveal()).public as FinalizedTxRead;
 
 export const resolveMarket = async (
   contract: DeployedPredictionMarketContract,
   winner: number,
-): Promise<FinalizedTxData> =>
+): Promise<FinalizedTxRead> =>
   (await (contract as any).callTx.resolve_market(winner))
-    .public as FinalizedTxData;
+    .public as FinalizedTxRead;
 
 export const claimReward = async (
   providers: PredictionMarketProviders,
   contract: DeployedPredictionMarketContract,
   state: PredictionMarketLedgerState,
-): Promise<FinalizedTxData> => {
-  const privateState = await providers.privateStateProvider.get(
+): Promise<FinalizedTxRead> => {
+  const privateState = await privateStatesOf(providers, contract).get(
     PredictionMarketPrivateStateId,
   );
   if (privateState?.stake === null || privateState?.stake === undefined) {
@@ -871,7 +856,7 @@ export const claimReward = async (
       ? 0n
       : (state.total_pool * privateState.stake) / winningPool;
   return (await (contract as any).callTx.claim_reward(reward))
-    .public as FinalizedTxData;
+    .public as FinalizedTxRead;
 };
 
 export const getPredictionMarketState = async (
@@ -883,11 +868,14 @@ export const getPredictionMarketState = async (
   const state = await providers.publicDataProvider
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .queryContractState(contractAddress as any)
-    .then((contractState) =>
-      contractState != null
-        ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (PredictionMarket.ledger(
-            contractState.data as any,
+    .then((read) =>
+      read != null
+        ? (PredictionMarket.ledger(
+            // midnight-js 5+ returns the state as era-tagged bytes
+            deserializeLedger9CompactContractState(
+              read.contractState.serialize(),
+              { caller: "cli:getPredictionMarketState" },
+            ).data,
           ) as unknown as PredictionMarketLedgerState)
         : null,
     );

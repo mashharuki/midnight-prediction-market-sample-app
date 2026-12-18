@@ -1,0 +1,66 @@
+{
+  "manifest-version": "1",
+  "compiler-version": "0.37.0",
+  "compiler-commit": "60d8bf03033698ffcad47d905f861fcfae639859",
+  "language-version": "0.29.0",
+  "runtime-version": "0.22.0",
+  "compiler": {
+    "type": "directory",
+    "contract-info.json": {
+      "type": "file",
+      "size": 8127,
+      "hash": "d676b81840afed865c9fe0b187dc869769d0ba91c7e2b9cb41a5436a6699e736"
+    }
+  },
+  "contract": {
+    "type": "directory",
+    "index.d.ts": {
+      "type": "file",
+      "size": 5761,
+      "hash": "b5dc8b4e9b14835e68a363934cfe80d30e1c1bd39f42e005c2ce1681eb80a45e"
+    },
+    "index.js": {
+      "type": "file",
+      "size": 233668,
+      "hash": "04dd7060150906eededcb9dfdf250a8e1d3e7d88aee94bbaed6eb68fce1be40f"
+    },
+    "index.js.map": {
+      "type": "file",
+      "size": 6446,
+      "hash": "19abe0c47186dbf024f5faa495e25460f2888432db08921b1f6ccaa91036fc6b"
+    }
+  },
+  "zkir": {
+    "type": "directory",
+    "claim_reward.zkir": {
+      "type": "file",
+      "size": 12727,
+      "hash": "1a600401e199efef001294a77675f77b8617bc9e13cc3ee92e6fac8b04627f05"
+    },
+    "close_predictions.zkir": {
+      "type": "file",
+      "size": 2412,
+      "hash": "ce45cda01beed041d8d2dfac97e316b3c19b8f5b11105a6ba1126c3cda13a3b5"
+    },
+    "close_reveal.zkir": {
+      "type": "file",
+      "size": 2412,
+      "hash": "4e87e97a37425820747b0932462774e59cf49823a4fba07d35f37ad411bc5c3b"
+    },
+    "commit_prediction.zkir": {
+      "type": "file",
+      "size": 6306,
+      "hash": "366e05f5006d7c3c28c4eaaf13fab4058589b9b357bb917805cf708004e587da"
+    },
+    "resolve_market.zkir": {
+      "type": "file",
+      "size": 5826,
+      "hash": "ae454b2fc4d6ba59e47fbff22173d459de827b2d8453bc0c49151440c227d99b"
+    },
+    "reveal_prediction.zkir": {
+      "type": "file",
+      "size": 10951,
+      "hash": "478ffeba31181eea8af185d3aa78dee329b08b558bce695be8683daeb1eb582c"
+    }
+  }
+}

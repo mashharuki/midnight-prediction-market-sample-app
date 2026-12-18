@@ -1,11 +1,4 @@
-import {
-  APIError,
-  type DAppConnectorAPI,
-  type DAppConnectorWalletAPI,
-  type DAppConnectorWalletState,
-  ErrorCodes,
-  type ServiceUriConfig,
-} from "@midnight-ntwrk/dapp-connector-api";
+import { type APIError, ErrorCodes } from "@midnightntwrk/dapp-connector-api";
 import i18next from "i18next";
 import { filter, firstValueFrom, interval, map, take, timeout } from "rxjs";
 import semver from "semver";
@@ -16,13 +9,18 @@ import {
   WALLET_UNAVAILABLE_MAX_ATTEMPTS,
   WALLET_UNAVAILABLE_RETRY_DELAY_MS,
 } from "@/utils/constants";
-import { NETWORKS, type NetworkId } from "@/utils/networks";
+import {
+  NETWORKS,
+  type NetworkId,
+  type ServiceUriConfig,
+} from "@/utils/networks";
 import type {
   DetectedLaceConnector,
   LaceV4Configuration,
   LaceV4Connector,
   LaceV4ShieldedAddress,
   LaceV4WalletAPI,
+  WalletAddressState,
   WalletConnectionResult,
 } from "@/utils/types";
 
@@ -81,9 +79,20 @@ export type WalletErrorDetails = {
   message: string;
 };
 
+/**
+ * dapp-connector-api 4.x の APIError は型だけでクラスは提供されないため、
+ * `type: "DAppConnectorAPIError"` を持つかどうかで判定する。
+ */
+export function isConnectorAPIError(error: unknown): error is APIError {
+  return (
+    error instanceof Error &&
+    (error as Partial<APIError>).type === "DAppConnectorAPIError"
+  );
+}
+
 /** Extract connector diagnostics without relying on undocumented wallet methods. */
 export function getWalletErrorDetails(error: unknown): WalletErrorDetails {
-  if (error instanceof APIError) {
+  if (isConnectorAPIError(error)) {
     return { code: error.code, reason: error.reason, message: error.message };
   }
   if (error instanceof Error) return { message: error.message };
@@ -160,6 +169,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
+/** Connector API 4.x のコネクタ（apiVersion と connect() を持つ）かを判定する。 */
 export function isLaceV4Connector(value: unknown): value is LaceV4Connector {
   return (
     isRecord(value) &&
@@ -168,18 +178,9 @@ export function isLaceV4Connector(value: unknown): value is LaceV4Connector {
   );
 }
 
-function isLegacyConnector(value: unknown): value is DAppConnectorAPI {
-  return (
-    isRecord(value) &&
-    typeof value.apiVersion === "string" &&
-    typeof value.enable === "function" &&
-    typeof value.serviceUriConfig === "function"
-  );
-}
-
 /**
- * Lace may attach optional capabilities only after it has been discovered.
- * Match the injected provider by apiVersion first, then check its API generation.
+ * Lace は検出された後で connect() などを付け足すことがあるので、
+ * まず apiVersion で見つけ、API の世代は接続時に確かめる。
  */
 export function findLaceConnector(
   midnight: unknown,
@@ -197,9 +198,7 @@ export function findLaceConnector(
 function detectConnectorAPI(): Promise<DetectedLaceConnector> {
   return firstValueFrom(
     interval(POLL_INTERVAL_MS).pipe(
-      map(() => {
-        return findLaceConnector(globalThis.window?.midnight);
-      }),
+      map(() => findLaceConnector(globalThis.midnight)),
       filter((api): api is DetectedLaceConnector => api !== null),
       take(1),
       timeout({ first: DETECT_TIMEOUT_MS }),
@@ -210,13 +209,7 @@ function detectConnectorAPI(): Promise<DetectedLaceConnector> {
 }
 
 function logConnectorFailure(
-  operation:
-    | "connect"
-    | "enable"
-    | "getConfiguration"
-    | "getShieldedAddresses"
-    | "serviceUriConfig"
-    | "state",
+  operation: "connect" | "getConfiguration" | "getShieldedAddresses",
   networkId: NetworkId,
   error: unknown,
 ): void {
@@ -229,50 +222,42 @@ function logConnectorFailure(
 }
 
 /**
- * Connect through the public Connector API v3 contract only:
- * enable() -> serviceUriConfig() -> wallet.state().
+ * Lace が起動直後で "Wallet is unavailable" を返す間は少し待って再試行する。
  */
-export async function connectWithConnector(
-  connector: DAppConnectorAPI,
+async function withWalletStartupRetry<T>(
+  operation: "connect" | "getShieldedAddresses",
   networkId: NetworkId,
-): Promise<WalletConnectionResult> {
-  let wallet: DAppConnectorWalletAPI;
-  try {
-    wallet = await connector.enable();
-  } catch (error: unknown) {
-    logConnectorFailure("enable", networkId, error);
-    throw classifyWalletConnectError(error);
+  run: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error: unknown) {
+      if (
+        isWalletInstanceUnavailable(error) &&
+        attempt < WALLET_UNAVAILABLE_MAX_ATTEMPTS
+      ) {
+        console.warn(
+          "[wallet] Lace midnight wallet not started yet; retrying",
+          { operation, attempt, networkId },
+        );
+        await sleep(WALLET_UNAVAILABLE_RETRY_DELAY_MS);
+        continue;
+      }
+      logConnectorFailure(operation, networkId, error);
+      if (operation === "connect" && isNetworkSelectionError(error)) {
+        throw new NetworkMismatchError(NETWORKS[networkId].label);
+      }
+      throw classifyWalletConnectError(error);
+    }
   }
-
-  let uris: ServiceUriConfig;
-  try {
-    uris = await connector.serviceUriConfig();
-  } catch (error: unknown) {
-    logConnectorFailure("serviceUriConfig", networkId, error);
-    throw classifyWalletConnectError(error);
-  }
-
-  if (!matchesSelectedNetwork(uris, networkId)) {
-    console.error("[wallet] connector network mismatch", {
-      requestedNetwork: networkId,
-      requestedUris: NETWORKS[networkId].fallbackUris,
-      connectorUris: uris,
-    });
-    throw new NetworkMismatchError(NETWORKS[networkId].label);
-  }
-
-  let state: DAppConnectorWalletState;
-  try {
-    state = await wallet.state();
-  } catch (error: unknown) {
-    logConnectorFailure("state", networkId, error);
-    throw classifyWalletConnectError(error);
-  }
-
-  return { wallet, uris, state };
 }
 
-function normalizeV4Configuration(
+/**
+ * ウォレットの設定を dApp 用の URI にする。
+ * proverServerUri は 4.x で省略可（非推奨）なので、無ければネットワーク設定の値を使う。
+ */
+export function normalizeV4Configuration(
   config: LaceV4Configuration,
   fallback: ServiceUriConfig,
 ): ServiceUriConfig {
@@ -289,140 +274,79 @@ function normalizeV4Configuration(
       config.proverUri ??
       config.proofServerUrl ??
       fallback.proverServerUri,
-    substrateNodeUri: config.substrateNodeUri ?? config.nodeUri ?? config.substrateUri ?? fallback.substrateNodeUri,
+    substrateNodeUri:
+      config.substrateNodeUri ??
+      config.nodeUri ??
+      config.substrateUri ??
+      fallback.substrateNodeUri,
   };
 }
 
-function toWalletState(
-  address: LaceV4ShieldedAddress,
-): DAppConnectorWalletState {
+function toWalletState(address: LaceV4ShieldedAddress): WalletAddressState {
   return {
     address: address.shieldedAddress ?? address.address ?? "",
     coinPublicKey: address.shieldedCoinPublicKey ?? address.coinPublicKey ?? "",
     encryptionPublicKey:
       address.shieldedEncryptionPublicKey ?? address.encryptionPublicKey ?? "",
-    addressLegacy: "",
-    coinPublicKeyLegacy: "",
-    encryptionPublicKeyLegacy: "",
   };
 }
 
 /**
- * Lace v4 exposes the address API on the injected connector. Older Lace v4
- * builds put it on the object returned from connect(), so retain that only as
- * a compatibility fallback.
+ * アドレスを読む。Lace はコネクタ側にアドレス API を出すことがあるのでそちらを優先し、
+ * 無ければ 4.x の仕様どおり connect() の戻り値から読む。
  */
-async function readLaceV4State(
+async function readShieldedAddress(
   wallet: LaceV4WalletAPI,
   connector: LaceV4Connector,
-  networkId: NetworkId,
-): Promise<DAppConnectorWalletState> {
-  const source = connector.getShieldedAddresses
-    ? "connector"
+): Promise<LaceV4ShieldedAddress> {
+  const result = connector.getShieldedAddresses
+    ? await connector.getShieldedAddresses()
     : wallet.getShieldedAddresses
-      ? "wallet"
-      : "none";
-  console.info("[wallet] reading shielded address", {
-    networkId,
-    origin: globalThis.location?.origin ?? "unknown",
-    source,
-  });
-
-  const readAddress = async (): Promise<LaceV4ShieldedAddress> => {
-    const result = connector.getShieldedAddresses
-      ? await connector.getShieldedAddresses()
-      : wallet.getShieldedAddresses
-        ? await wallet.getShieldedAddresses()
-        : undefined;
-    if (!result) {
-      throw new Error("Lace does not expose getShieldedAddresses().");
-    }
-    const address = Array.isArray(result) ? result[0] : result;
-    if (!address) throw new Error("Lace returned no shielded address.");
-    return address;
-  };
-
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return toWalletState(await readAddress());
-    } catch (error: unknown) {
-      if (
-        isWalletInstanceUnavailable(error) &&
-        attempt < WALLET_UNAVAILABLE_MAX_ATTEMPTS
-      ) {
-        console.warn(
-          "[wallet] Lace midnight wallet not started yet; retrying",
-          { attempt, networkId },
-        );
-        await sleep(WALLET_UNAVAILABLE_RETRY_DELAY_MS);
-        continue;
-      }
-      logConnectorFailure("getShieldedAddresses", networkId, error);
-      throw classifyWalletConnectError(error);
-    }
+      ? await wallet.getShieldedAddresses()
+      : undefined;
+  if (!result) {
+    throw new Error("Lace does not expose getShieldedAddresses().");
   }
+  const address = Array.isArray(result) ? result[0] : result;
+  if (!address) throw new Error("Lace returned no shielded address.");
+  return address;
 }
 
+/**
+ * Connector API 4.x で接続する:
+ * connect(networkId) -> getConfiguration() -> getShieldedAddresses()
+ */
 export async function connectWithLaceV4(
   connector: LaceV4Connector,
   networkId: NetworkId,
 ): Promise<WalletConnectionResult> {
-  let wallet: LaceV4WalletAPI | undefined;
-  for (
-    let attempt = 1;
-    attempt <= WALLET_UNAVAILABLE_MAX_ATTEMPTS;
-    attempt += 1
-  ) {
-    try {
-      wallet = await connector.connect(networkId);
-      break;
-    } catch (error: unknown) {
-      if (
-        isWalletInstanceUnavailable(error) &&
-        attempt < WALLET_UNAVAILABLE_MAX_ATTEMPTS
-      ) {
-        console.warn(
-          "[wallet] Lace midnight wallet not started yet; retrying",
-          {
-            attempt,
-            networkId,
-          },
-        );
-        await sleep(WALLET_UNAVAILABLE_RETRY_DELAY_MS);
-        continue;
-      }
-      logConnectorFailure("connect", networkId, error);
-      if (isNetworkSelectionError(error)) {
-        throw new NetworkMismatchError(NETWORKS[networkId].label);
-      }
-      throw classifyWalletConnectError(error);
-    }
-  }
-  if (!wallet) throw new WalletUnavailableError();
+  const wallet = await withWalletStartupRetry("connect", networkId, () =>
+    connector.connect(networkId),
+  );
 
-  let uris: ServiceUriConfig;
-  const walletConfigurationReader = wallet.getConfiguration;
-  const connectorConfigurationReader = connector.getConfiguration;
+  const fallback = NETWORKS[networkId].fallbackUris;
   const configurationReaders = [
-    walletConfigurationReader
-      ? () => walletConfigurationReader.call(wallet)
-      : undefined,
-    connectorConfigurationReader
-      ? () => connectorConfigurationReader.call(connector)
-      : undefined,
+    wallet.getConfiguration?.bind(wallet),
+    connector.getConfiguration?.bind(connector),
   ].filter(
     (reader): reader is () => Promise<LaceV4Configuration> =>
       typeof reader === "function",
   );
-  uris = NETWORKS[networkId].fallbackUris;
+  let uris = fallback;
   for (const readConfiguration of configurationReaders) {
     try {
-      uris = normalizeV4Configuration(
-        await readConfiguration(),
-        NETWORKS[networkId].fallbackUris,
-      );
+      const config = await readConfiguration();
+      if (config.networkId !== undefined && config.networkId !== networkId) {
+        console.error("[wallet] connector network id mismatch", {
+          requestedNetwork: networkId,
+          connectorNetwork: config.networkId,
+        });
+        throw new NetworkMismatchError(NETWORKS[networkId].label);
+      }
+      uris = normalizeV4Configuration(config, fallback);
       break;
     } catch (error: unknown) {
+      if (error instanceof NetworkMismatchError) throw error;
       console.warn(
         "[wallet] configuration lookup failed; using fallback URIs",
         {
@@ -436,39 +360,35 @@ export async function connectWithLaceV4(
   if (!matchesSelectedNetwork(uris, networkId)) {
     console.error("[wallet] connector network mismatch", {
       requestedNetwork: networkId,
-      requestedUris: NETWORKS[networkId].fallbackUris,
+      requestedUris: fallback,
       connectorUris: uris,
     });
     throw new NetworkMismatchError(NETWORKS[networkId].label);
   }
 
-  return {
-    wallet,
-    uris,
-    state: await readLaceV4State(wallet, connector, networkId),
-  };
+  const address = await withWalletStartupRetry(
+    "getShieldedAddresses",
+    networkId,
+    () => readShieldedAddress(wallet, connector),
+  );
+  return { wallet, uris, state: toWalletState(address) };
 }
 
 export async function connectToWallet(
   networkId: NetworkId,
 ): Promise<WalletConnectionResult> {
   const connector = await detectConnectorAPI();
-  const connectorCapabilities = connector as unknown as Record<string, unknown>;
   console.info("[wallet] Lace connector detected", {
     origin: globalThis.location?.origin ?? "unknown",
     networkId,
     apiVersion: connector.apiVersion,
-    supportsConnect: typeof connectorCapabilities.connect === "function",
-    supportsEnable: typeof connectorCapabilities.enable === "function",
+    supportsConnect: isLaceV4Connector(connector),
   });
   if (!semver.satisfies(connector.apiVersion, COMPATIBLE_CONNECTOR_VERSION)) {
     throw new VersionMismatchError(connector.apiVersion);
   }
-  if (isLaceV4Connector(connector)) {
-    return connectWithLaceV4(connector, networkId);
+  if (!isLaceV4Connector(connector)) {
+    throw new Error(i18next.t("error.unsupportedApi"));
   }
-  if (isLegacyConnector(connector)) {
-    return connectWithConnector(connector, networkId);
-  }
-  throw new Error(i18next.t("error.unsupportedApi"));
+  return connectWithLaceV4(connector, networkId);
 }

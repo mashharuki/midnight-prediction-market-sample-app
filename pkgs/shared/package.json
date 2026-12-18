@@ -21,10 +21,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@midnight-ntwrk/compact-js": "2.5.0",
-    "@midnight-ntwrk/midnight-js-contracts": "4.0.4",
-    "@midnight-ntwrk/midnight-js-types": "4.0.4",
-    "contract": "workspace:*"
+    "contract": "workspace:*",
+    "@midnightntwrk/compact-js": "6.1.0",
+    "@midnightntwrk/midnight-js-contracts": "6.0.0",
+    "@midnightntwrk/midnight-js-types": "6.0.0"
   },
   "devDependencies": {
     "typescript": "~6.0.2"
